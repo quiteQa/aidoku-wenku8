@@ -2,6 +2,9 @@
 
 mod categories;
 mod network_policy;
+mod novel;
+mod novel_html;
+mod home;
 
 use aidoku::{
     alloc::{format, string::ToString, vec, String, Vec},
@@ -9,7 +12,7 @@ use aidoku::{
         defaults::{defaults_get, defaults_get_map, defaults_set, DefaultValue},
         html::{Document, Html},
         net::{set_rate_limit, Request, Response, TimeUnit},
-        std::current_date,
+        std::{current_date, send_partial_result},
     },
     prelude::*,
     Chapter, ContentRating, FilterValue, HashMap, Manga, MangaPageResult, MangaStatus, Page,
@@ -493,23 +496,6 @@ impl Wenku8 {
         })
     }
 
-    fn format_novel_text(text: &str) -> String {
-        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        let mut paragraphs = Vec::new();
-        for line in normalized.lines() {
-            let line = line.trim();
-            if line.is_empty() { continue; }
-            // PageContent::Text 使用 Markdown；小说中的符号应按原文显示。
-            let mut paragraph = String::from("　　");
-            for ch in line.chars() {
-                if "\\`*_{}[]<>#!|~".contains(ch) { paragraph.push('\\'); }
-                paragraph.push(ch);
-            }
-            paragraphs.push(paragraph);
-        }
-        paragraphs.join("\n\n")
-    }
-
     fn chapter_pages(&self, chapter: &Chapter) -> Result<Vec<Page>> {
         let url = chapter.url.clone().unwrap_or_else(|| chapter.key.clone());
 
@@ -520,34 +506,20 @@ impl Wenku8 {
                 if let Some(unwanted) = container.select("#contentdp, script, style, iframe, noscript") {
                     unwanted.remove();
                 }
-                let mut images: Vec<String> = Vec::new();
-                if let Some(elements) = container.select("img") {
-                    for img in elements {
-                        let src = img.attr("src").filter(|src| !src.trim().is_empty())
-                            .or_else(|| img.attr("data-src"));
-                        if let Some(src) = src.and_then(|src| self.resolve_url(&src, &url)) {
-                            if (src.starts_with("https://") || src.starts_with("http://"))
-                                && !images.contains(&src) { images.push(src); }
-                        }
-                    }
+                let base = container.base_uri().unwrap_or_else(|| url.clone());
+                let mut builder = novel::Builder::default();
+                novel_html::append(self, &container, &base, &mut builder, 0)?;
+                let blocks = builder.finish();
+                if blocks.is_empty() { continue; }
+                // Never mix Text and URL pages: the host may select a reader
+                // that drops one kind. Mixed chapters use inline Markdown images.
+                if novel::images_only(&blocks) {
+                    return Ok(blocks.into_iter().filter_map(|block| match block {
+                        novel::Block::Image(url) => Some(Page { content: PageContent::url(url), ..Default::default() }),
+                        _ => None,
+                    }).collect());
                 }
-                // SwiftSoup 的 text() 会压缩空白。先保留 HTML 的换行边界，
-                // 再使用 untrimmed_text 解实体，避免把整章合并为一段。
-                let markup = container.html().unwrap_or_default()
-                    .replace("<br />", "\n").replace("<br>", "\n").replace("<br/>", "\n")
-                    .replace("</p>", "\n").replace("</div>", "\n");
-                let formatted = Html::parse_fragment(markup.as_bytes())?
-                    .select_first("body").and_then(|body| body.untrimmed_text())
-                    .map(|text| Self::format_novel_text(&text)).unwrap_or_default();
-                let mut pages = Vec::new();
-                if !formatted.is_empty() {
-                    pages.push(Page { content: PageContent::text(formatted), ..Default::default() });
-                }
-                // 与参考项目相同，插图单独展示；纯插图章节也能正常打开。
-                for image in images {
-                    pages.push(Page { content: PageContent::url(image), ..Default::default() });
-                }
-                if !pages.is_empty() { return Ok(pages); }
+                return Ok(vec![Page { content: PageContent::text(novel::markdown(&blocks)), ..Default::default() }]);
             }
         }
 
@@ -683,16 +655,25 @@ impl Source for Wenku8 {
             manga.url = Some(book_url.clone());
             manga.content_rating = ContentRating::Safe;
             manga.status = MangaStatus::Unknown;
-            manga.viewer = Viewer::RightToLeft;
+            manga.viewer = Viewer::Unknown;
+            if needs_chapters { send_partial_result(&manga); }
         }
 
         if needs_chapters {
             let reader_url = self.reader_url(&manga.key);
             let html = self.request_html(&reader_url)?;
             let mut chapters: Vec<Chapter> = Vec::new();
+            let mut volume = String::new();
+            let mut volume_number = 0;
 
-            if let Some(links) = html.select("td.ccss a[href], .ccss a[href]") {
-                for (index, link) in links.enumerate() {
+            if let Some(items) = html.select("td.vcss, td.ccss") {
+                for item in items {
+                    if item.has_class("vcss") {
+                        volume = item.text().unwrap_or_default().trim().to_string();
+                        volume_number += 1;
+                        continue;
+                    }
+                    let Some(link) = item.select_first("a[href]") else { continue; };
                     let Some(href) = link.attr("abs:href")
                         .filter(|value| !value.trim().is_empty())
                         .or_else(|| link.attr("href")) else {
@@ -702,16 +683,19 @@ impl Source for Wenku8 {
                     let Some(url) = self.resolve_url(&href, &reader_url) else {
                         continue;
                     };
+                    if chapters.iter().any(|chapter| chapter.key == url) { continue; }
 
                     let title = link
                         .text()
                         .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty());
+                        .filter(|s| !s.is_empty())
+                        .map(|title| novel::chapter_title(&volume, &title));
 
                     chapters.push(Chapter {
                         key: url.clone(),
                         title,
-                        chapter_number: Some(index as f32 + 1.0),
+                        chapter_number: Some(chapters.len() as f32 + 1.0),
+                        volume_number: (volume_number > 0).then_some(volume_number as f32),
                         url: Some(url),
                         ..Default::default()
                     });
@@ -784,4 +768,4 @@ impl ListingProvider for Wenku8 {
     }
 }
 
-register_source!(Wenku8, WebLoginHandler, ImageRequestProvider, ListingProvider);
+register_source!(Wenku8, WebLoginHandler, ImageRequestProvider, ListingProvider, Home);

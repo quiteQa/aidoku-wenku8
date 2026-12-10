@@ -33,6 +33,20 @@ PageContent::text(...)
 
 ## 分类使用
 
+### 轻小说阅读与首页
+
+参考社区源 [哔哩轻小说](https://github.com/Aidoku-Community/sources/tree/b0197b4138facd3580086a99d4c7dc41010cc808/sources/zh.bilinovel) 和 [再漫画轻小说](https://github.com/Aidoku-Community/sources/tree/b0197b4138facd3580086a99d4c7dc41010cc808/sources/zh.zaimanhuanovel) 的设计，按 Wenku8 页面结构独立适配：
+
+- 原生首页提供分类快捷入口，以及最近更新、本月热门、完结精选三组横向书架；每组最多展示 12 本，可进入完整分类继续翻页。三次请求串行执行，单个分区失败会保留错误提示和重试入口。
+- 目录识别卷标题，将卷名加入章节名称并设置卷序号；保留已有章节 URL/key 和全书章节序号，避免因本次改动主动改变书架关联。
+- 详情加载完成后先显示书籍信息，再请求目录。
+- 正文按照 DOM 顺序保留段落与插图；混合章节输出一份 Markdown，纯插图章节仍使用图片页。不再把全部插图移到章末，也不再混合文字页与图片页。
+- 不强制指定漫画右到左阅读方向；文本样式和翻页方式由客户端选择。
+
+建议使用 **滚动式文本阅读器** 查看正文内嵌插图。参考源注明部分 Aidoku 分页文本阅读器会忽略 Markdown 图片；内嵌图片也不保证经过图源的图片请求头处理，实际显示取决于客户端与图床。保留网站原有图片地址，不使用第三方代理。
+
+新增正文/卷名测试：`rustc --edition=2021 --test src/novel.rs -o novel-tests` 后执行 `./novel-tests`。这些测试不替代真机验证。
+
 依据 [Aidoku 官方资源配置文档](https://github.com/Aidoku/aidoku-rs/blob/main/book/src/ch02-01-resource-files.md)
 使用 `source.json` 的列表声明、`ListingProvider` 和 `filters.json` 实现原生分类。
 分类名和参数于 2026-09-06 从已登录的 Wenku8 网页核对。
