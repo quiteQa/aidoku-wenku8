@@ -10,7 +10,7 @@ use aidoku::{
     alloc::{format, string::ToString, vec, String, Vec},
     imports::{
         defaults::{defaults_get, defaults_get_map, defaults_set, DefaultValue},
-        html::{Document, Html},
+        html::{Document, ElementList, Html},
         net::{set_rate_limit, Request, Response, TimeUnit},
         std::{current_date, send_partial_result},
     },
@@ -438,10 +438,14 @@ impl Wenku8 {
     }
 
     fn parse_search_results(&self, html: &Document) -> Vec<Manga> {
+        self.parse_book_links(html.select("a[href*='/book/'], a[href*='articleinfo.php?id=']"))
+    }
+
+    fn parse_book_links(&self, links: Option<ElementList>) -> Vec<Manga> {
         let mut entries: Vec<Manga> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
 
-        if let Some(links) = html.select("a[href*='/book/'], a[href*='articleinfo.php?id=']") {
+        if let Some(links) = links {
             for link in links {
                 let Some(url) = link.attr("abs:href")
                     .filter(|value| !value.trim().is_empty())

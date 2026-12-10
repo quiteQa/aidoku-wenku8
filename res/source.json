@@ -1,14 +1,14 @@
 {
   "config": { "hidesFiltersWhileSearching": true },
   "listings": [
+  { "id": "lastupdate", "name": "最近更新" },
+  { "id": "postdate", "name": "最新入库" },
+  { "id": "monthvisit", "name": "排行榜" },
+  { "id": "completed", "name": "人气完本" },
   { "id": "heat", "name": "热度排名" },
   {
     "id": "all",
     "name": "全部轻小说"
-  },
-  {
-    "id": "completed",
-    "name": "完结全本"
   },
   {
     "id": "allvisit",
@@ -19,20 +19,8 @@
     "name": "动画化作品"
   },
   {
-    "id": "lastupdate",
-    "name": "今日更新"
-  },
-  {
-    "id": "postdate",
-    "name": "新书一览"
-  },
-  {
     "id": "allvote",
     "name": "总推荐榜"
-  },
-  {
-    "id": "monthvisit",
-    "name": "月排行榜"
   },
   {
     "id": "monthvote",

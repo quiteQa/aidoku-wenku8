@@ -1,45 +1,178 @@
 use crate::Wenku8;
-use aidoku::imports::error::AidokuError;
-use aidoku::{Home, HomeComponent, HomeComponentValue, HomeLayout, Link, LinkValue,
-    Listing, ListingProvider, Result, alloc::{vec, Vec, string::ToString}};
+use crate::network_policy::book_detail_key;
+use aidoku::{
+    alloc::{format, string::String, vec, Vec},
+    imports::{error::AidokuError, html::Document},
+    Home, HomeComponent, HomeComponentValue, HomeLayout, Link, LinkValue, Listing,
+    ListingProvider, Manga, Result,
+};
+
+const SHELF_LIMIT: usize = 12;
+const CAROUSEL_LIMIT: usize = 5;
 
 fn listing(id: &str, name: &str) -> Listing {
-    Listing { id: id.to_string(), name: name.to_string(), ..Default::default() }
+    Listing {
+        id: id.into(),
+        name: name.into(),
+        ..Default::default()
+    }
 }
 
 impl Home for Wenku8 {
     fn get_home(&self) -> Result<HomeLayout> {
-        let shortcuts = [("all", "全部轻小说"), ("heat", "热度排名"), ("postdate", "最新入库"), ("anime", "动画化作品")];
-        let mut components = vec![HomeComponent {
-            title: Some("发现轻小说".into()),
-            value: HomeComponentValue::Links(shortcuts.iter().map(|(id, name)| Link {
-                title: (*name).into(), value: Some(LinkValue::Listing(listing(id, name))), ..Default::default()
-            }).collect()), ..Default::default()
-        }];
-        // Three bounded, sequential requests: preserve the site's rate limits.
-        // A failed section keeps its listing entry and doesn't hide other sections.
-        for (id, name) in [("lastupdate", "最近更新"), ("monthvisit", "本月热门"), ("completed", "完结精选")] {
-            let target = listing(id, name);
-            let component = match self.get_manga_list(target.clone(), 1) {
-                Ok(page) => HomeComponent {
-                    title: Some(name.into()),
-                    value: HomeComponentValue::Scroller {
-                        entries: page.entries.into_iter().take(12).map(Link::from).collect::<Vec<_>>(),
-                        listing: Some(target),
-                    }, ..Default::default()
+        let homepage = self.request_html(&format!("{}/index.php", self.base_url())).ok();
+        let banners = homepage.as_ref().and_then(|html| self.home_banners(html));
+        let featured = homepage
+            .as_ref()
+            .map(|html| self.home_recommendations(html))
+            .unwrap_or_default();
+        let new = listing("postdate", "最新入库");
+        let completed = listing("completed", "人气完本");
+        let ranking = listing("monthvisit", "排行榜");
+        let load = |target: &Listing| self.get_manga_list(target.clone(), 1).map(|page| page.entries);
+        let new_books = load(&new);
+        let completed_books = load(&completed);
+        let popular = load(&ranking);
+
+        let mut components = Vec::new();
+        let top_books = core::iter::once(featured.as_slice())
+            .chain([&popular, &new_books, &completed_books].into_iter().filter_map(|result| {
+                result.as_ref().ok().map(Vec::as_slice)
+            }))
+            .find(|books| !books.is_empty());
+        if let Some(banners) = banners {
+            components.push(banners);
+        } else if let Some(books) = top_books {
+            components.push(HomeComponent {
+                value: HomeComponentValue::BigScroller {
+                    entries: books.iter().take(CAROUSEL_LIMIT).cloned().collect(),
+                    auto_scroll_interval: Some(5.0),
                 },
-                Err(error) => HomeComponent {
-                    title: Some(name.into()), subtitle: Some(match error {
-                        AidokuError::Message(message) => message,
-                        _ => "暂时无法加载，请打开分类重试".into(),
-                    }),
-                    value: HomeComponentValue::Links(vec![Link {
-                        title: "打开分类重试".into(), value: Some(LinkValue::Listing(target)), ..Default::default()
-                    }]),
-                },
-            };
-            components.push(component);
+                ..Default::default()
+            });
         }
+        if featured.is_empty() {
+            if let Ok(books) = &popular {
+                if !books.is_empty() {
+                    components.push(shelf("人气精选", books.iter().take(SHELF_LIMIT).cloned().collect(), Some(ranking.clone())));
+                }
+            }
+        } else {
+            components.push(shelf("文库精选", featured, None));
+        }
+
+        components.push(shelf_or_retry("新书抢鲜", new_books, new));
+        components.push(shelf_or_retry("人气完本", completed_books, completed));
+        components.push(shelf_or_retry("排行榜", popular, ranking));
         Ok(HomeLayout { components })
+    }
+}
+
+impl Wenku8 {
+    fn home_banners(&self, html: &Document) -> Option<HomeComponent> {
+        let mut links: Vec<Link> = Vec::new();
+        for anchor in html.select("a[href*='/book/']")? {
+            let Some(image) = anchor.select_first("img[width][height]") else {
+                continue;
+            };
+            let width = image.attr("width").and_then(|value| value.parse::<u32>().ok());
+            let height = image.attr("height").and_then(|value| value.parse::<u32>().ok());
+            let Some((width, height)) = width.zip(height) else {
+                continue;
+            };
+            if width < 300 || height == 0 || width / height < 2 {
+                continue;
+            }
+            let Some(url) = anchor.attr("abs:href").filter(|url| self.is_selected_site_url(url)) else {
+                continue;
+            };
+            let Some(key) = book_detail_key(&url) else {
+                continue;
+            };
+            let Some(image_url) = image.attr("abs:src").filter(|value| value.starts_with("https://")) else {
+                continue;
+            };
+            if links.iter().any(|link| link.image_url.as_deref() == Some(image_url.as_str())) {
+                continue;
+            }
+            let title = anchor.attr("title").or_else(|| image.attr("alt")).unwrap_or_default();
+            let book = Manga {
+                key: key.into(),
+                title: title.clone(),
+                cover: Some(Self::cover_url(key)),
+                url: Some(url),
+                ..Default::default()
+            };
+            links.push(Link {
+                title,
+                image_url: Some(image_url),
+                value: Some(LinkValue::Manga(book)),
+                ..Default::default()
+            });
+            if links.len() == CAROUSEL_LIMIT {
+                break;
+            }
+        }
+        (!links.is_empty()).then(|| HomeComponent {
+            value: HomeComponentValue::ImageScroller {
+                links,
+                auto_scroll_interval: Some(5.0),
+                width: Some(300),
+                height: Some(121),
+            },
+            ..Default::default()
+        })
+    }
+
+    fn home_recommendations(&self, html: &Document) -> Vec<Manga> {
+        let mut books: Vec<Manga> = Vec::new();
+        if let Some(blocks) = html.select("#centers .block") {
+            for block in blocks {
+                let Some(title) = block.select_first(".blocktitle").and_then(|title| title.text()) else {
+                    continue;
+                };
+                if !["抢先", "新番", "会员推荐"].iter().any(|label| title.contains(label)) {
+                    continue;
+                }
+                let links = block.select(".blockcontent a[href*='/book/'], .blockcontent a[href*='articleinfo.php?id=']");
+                for book in self.parse_book_links(links) {
+                    if !books.iter().any(|entry| entry.key == book.key) {
+                        books.push(book);
+                    }
+                    if books.len() == SHELF_LIMIT {
+                        return books;
+                    }
+                }
+            }
+        }
+        books
+    }
+}
+
+fn shelf(title: &str, books: Vec<Manga>, listing: Option<Listing>) -> HomeComponent {
+    HomeComponent {
+        title: Some(title.into()),
+        subtitle: None,
+        value: HomeComponentValue::Scroller {
+            entries: books.into_iter().take(SHELF_LIMIT).map(Link::from).collect(),
+            listing,
+        },
+    }
+}
+
+fn shelf_or_retry(title: &str, books: Result<Vec<Manga>>, target: Listing) -> HomeComponent {
+    let subtitle: String = match books {
+        Ok(books) if !books.is_empty() => return shelf(title, books, Some(target)),
+        Err(AidokuError::Message(message)) => message,
+        _ => "暂时无法加载，请打开分类重试".into(),
+    };
+    HomeComponent {
+        title: Some(title.into()),
+        subtitle: Some(subtitle),
+        value: HomeComponentValue::Links(vec![Link {
+            title: "打开分类重试".into(),
+            value: Some(LinkValue::Listing(target)),
+            ..Default::default()
+        }]),
     }
 }

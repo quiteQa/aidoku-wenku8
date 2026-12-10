@@ -29,9 +29,10 @@ pub fn is_login_url(url: &str) -> bool {
 /// Only a real detail URL may use the single-search-result shortcut.
 /// List pages also contain add-to-bookshelf links, so those are not evidence.
 pub fn single_search_book_key(is_search: bool, url: &str) -> Option<&str> {
-    if !is_search {
-        return None;
-    }
+    if is_search { book_detail_key(url) } else { None }
+}
+
+pub fn book_detail_key(url: &str) -> Option<&str> {
     let key = url_path(url).strip_prefix("/book/")?.strip_suffix(".htm")?;
     if key.is_empty() || !key.bytes().all(|c| c.is_ascii_digit()) {
         return None;
