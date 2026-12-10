@@ -5,6 +5,7 @@ mod network_policy;
 mod novel;
 mod novel_html;
 mod home;
+mod banner_art;
 
 use aidoku::{
     alloc::{format, string::ToString, vec, String, Vec},
@@ -167,11 +168,15 @@ impl Wenku8 {
     }
 
     fn send_html(&self, request: Request, url: &str) -> Result<Document> {
+        self.send_html_with_timeout(request, url, REQUEST_TIMEOUT_SECONDS)
+    }
+
+    fn send_html_with_timeout(&self, request: Request, url: &str, timeout: f64) -> Result<Document> {
         let mut request = request
             .header("Referer", &self.base_url())
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.5")
-            .timeout(REQUEST_TIMEOUT_SECONDS);
+            .timeout(timeout);
 
         // Cookie 必须只发送给它所属的 HTTPS 站点。章节 URL 会持久化，
         // 用户切换域名后可能仍打开旧域名章节，不能把新站点会话带过去。

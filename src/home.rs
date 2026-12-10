@@ -2,8 +2,8 @@ use crate::Wenku8;
 use crate::network_policy::book_detail_key;
 use aidoku::{
     alloc::{format, string::String, vec, Vec},
-    imports::{error::AidokuError, html::Document},
-    Home, HomeComponent, HomeComponentValue, HomeLayout, Link, LinkValue, Listing,
+    imports::{error::AidokuError, html::Document, std::{current_date, send_partial_result}},
+    Home, HomeComponent, HomeComponentValue, HomeLayout, HomePartialResult, Link, LinkValue, Listing,
     ListingProvider, Manga, Result,
 };
 
@@ -11,6 +11,9 @@ const SHELF_LIMIT: usize = 12;
 const CAROUSEL_LIMIT: usize = 5;
 const BANNER_WIDTH: i32 = 300;
 const BANNER_HEIGHT: i32 = 121;
+const ART_CHECK_SECONDS: i64 = 12;
+const ART_BOOK_LIMIT: usize = 5;
+const FALLBACK_SLIDE_COUNT: usize = 2;
 
 fn listing(id: &str, name: &str) -> Listing {
     Listing {
@@ -39,31 +42,21 @@ impl Home for Wenku8 {
         let completed_books = load(&completed);
         let popular = load(&ranking);
 
-        let mut components = Vec::new();
         let other_books = [&popular, &new_books, &completed_books]
             .into_iter()
             .filter_map(|result| result.as_ref().ok())
             .flatten();
+        let mut art_candidates: Vec<Manga> = Vec::new();
         for book in featured.iter().chain(other_books) {
-            if banners.len() >= CAROUSEL_LIMIT {
+            if art_candidates.len() == ART_BOOK_LIMIT {
                 break;
             }
-            // Aidoku fills the banner frame and crops the existing cover proportionally.
-            if let Some(cover) = book.cover.as_ref().filter(|url| !url.is_empty()) {
-                add_banner(&mut banners, book, cover);
+            if !has_banner(&banners, book) && !art_candidates.iter().any(|entry| entry.key == book.key) {
+                art_candidates.push(book.clone());
             }
         }
-        if !banners.is_empty() {
-            components.push(HomeComponent {
-                value: HomeComponentValue::ImageScroller {
-                    auto_scroll_interval: (banners.len() > 1).then_some(5.0),
-                    links: banners,
-                    width: Some(BANNER_WIDTH),
-                    height: Some(BANNER_HEIGHT),
-                },
-                ..Default::default()
-            });
-        }
+
+        let mut components = Vec::new();
         if featured.is_empty() {
             if let Ok(books) = &popular {
                 if !books.is_empty() {
@@ -77,6 +70,31 @@ impl Home for Wenku8 {
         components.push(shelf_or_retry("新书抢鲜", new_books, new));
         components.push(shelf_or_retry("人气完本", completed_books, completed));
         components.push(shelf_or_retry("排行榜", popular, ranking));
+
+        if banners.len() < CAROUSEL_LIMIT && !art_candidates.is_empty() {
+            let mut initial = components.clone();
+            initial.insert(0, carousel(banners.clone()));
+            send_partial_result(&HomePartialResult::Layout(HomeLayout { components: initial }));
+
+            let deadline = current_date().saturating_add(ART_CHECK_SECONDS);
+            for book in &art_candidates {
+                if banners.len() == CAROUSEL_LIMIT || current_date() >= deadline { break; }
+                if let Some(url) = self.landscape_illustration(&book.key, BANNER_WIDTH as f32 / BANNER_HEIGHT as f32, deadline) {
+                    add_banner(&mut banners, book, &url);
+                }
+            }
+        }
+
+        // Keep a swipeable carousel with few cropped covers when art is scarce.
+        for book in &art_candidates {
+            if banners.len() >= FALLBACK_SLIDE_COUNT { break; }
+            if let Some(cover) = book.cover.as_ref().filter(|url| !url.is_empty()) {
+                add_banner(&mut banners, book, cover);
+            }
+        }
+        if !banners.is_empty() {
+            components.insert(0, carousel(banners));
+        }
         Ok(HomeLayout { components })
     }
 }
@@ -150,10 +168,7 @@ impl Wenku8 {
 }
 
 fn add_banner(links: &mut Vec<Link>, book: &Manga, image_url: &str) {
-    if links.iter().any(|link| {
-        link.image_url.as_deref() == Some(image_url)
-            || matches!(&link.value, Some(LinkValue::Manga(entry)) if entry.key == book.key)
-    }) {
+    if has_banner(links, book) || links.iter().any(|link| link.image_url.as_deref() == Some(image_url)) {
         return;
     }
     links.push(Link {
@@ -162,6 +177,22 @@ fn add_banner(links: &mut Vec<Link>, book: &Manga, image_url: &str) {
         value: Some(LinkValue::Manga(book.clone())),
         ..Default::default()
     });
+}
+
+fn has_banner(links: &[Link], book: &Manga) -> bool {
+    links.iter().any(|link| matches!(&link.value, Some(LinkValue::Manga(entry)) if entry.key == book.key))
+}
+
+fn carousel(links: Vec<Link>) -> HomeComponent {
+    HomeComponent {
+        value: HomeComponentValue::ImageScroller {
+            auto_scroll_interval: (links.len() > 1).then_some(5.0),
+            links,
+            width: Some(BANNER_WIDTH),
+            height: Some(BANNER_HEIGHT),
+        },
+        ..Default::default()
+    }
 }
 
 fn shelf(title: &str, books: Vec<Manga>, listing: Option<Listing>) -> HomeComponent {

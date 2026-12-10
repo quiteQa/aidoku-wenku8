@@ -40,6 +40,59 @@ pub fn book_detail_key(url: &str) -> Option<&str> {
     Some(key)
 }
 
+pub fn is_book_chapter(url: &str, book_key: &str) -> bool {
+    let is_id = |value: &str| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
+    let path = url_path(url);
+    if path == "/modules/article/reader.php" {
+        let query = url.split_once('#').map_or(url, |(before, _)| before)
+            .split_once('?').map_or("", |(_, query)| query);
+        let mut aid = None;
+        let mut cid = None;
+        for (key, value) in query.split('&').filter_map(|part| part.split_once('=')) {
+            match key {
+                "aid" if aid.is_none() => aid = Some(value),
+                "cid" if cid.is_none() => cid = Some(value),
+                "aid" | "cid" => return false,
+                _ => {}
+            }
+        }
+        return aid == Some(book_key) && cid.is_some_and(is_id);
+    }
+
+    let Some(path) = path.strip_prefix("/novel/").and_then(|path| path.strip_suffix(".htm")) else {
+        return false;
+    };
+    let mut segments = path.split('/');
+    matches!((segments.next(), segments.next(), segments.next(), segments.next()),
+        (Some(bucket), Some(aid), Some(cid), None) if is_id(bucket) && aid == book_key && is_id(cid))
+}
+
+pub fn is_book_illustration(url: &str, book_key: &str) -> bool {
+    let Some((host, path)) = url.strip_prefix("https://").and_then(|url| url.split_once('/')) else {
+        return false;
+    };
+    if !matches!(host, "pic.wenku8.com" | "pic.777743.xyz") {
+        return false;
+    }
+    let mut segments = path.split(['?', '#']).next().unwrap_or_default().split('/');
+    matches!((segments.next(), segments.next(), segments.next(), segments.next(), segments.next(), segments.next()),
+        (Some("pictures"), Some(bucket), Some(aid), Some(volume), Some(file), None)
+            if !bucket.is_empty() && bucket.bytes().all(|byte| byte.is_ascii_digit())
+                && aid == book_key && !volume.is_empty() && !file.is_empty())
+}
+
+/// Fraction of the original image retained by a proportionally filled banner.
+pub fn banner_fit(width: f32, height: f32, frame_ratio: f32) -> Option<f32> {
+    if !width.is_finite() || !height.is_finite() || width < 300.0 || height < 121.0 {
+        return None;
+    }
+    let ratio = width / height;
+    if ratio < 1.6 {
+        return None;
+    }
+    Some((ratio / frame_ratio).min(frame_ratio / ratio))
+}
+
 pub fn is_challenge_header(value: &str) -> bool {
     value.trim().eq_ignore_ascii_case("challenge")
 }
@@ -59,6 +112,29 @@ pub fn is_search_throttled(message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banner_candidates_belong_to_the_book() {
+        let base = "https://www.wenku8.net";
+        assert!(is_book_chapter("https://www.wenku8.net/novel/0/471/3213.htm", "471"));
+        assert!(is_book_chapter("https://www.wenku8.cc/modules/article/reader.php?cid=3213&aid=471", "471"));
+        assert!(!is_book_chapter("/novel/0/471/index.htm", "471"));
+        assert!(!is_book_chapter("/novel/0/471/3213.htm", "47"));
+        assert!(!is_book_chapter("/modules/article/reader.php?aid=471&cid=3213&aid=47", "471"));
+        assert!(!is_book_chapter(base, "471"));
+        assert!(is_book_illustration("https://pic.wenku8.com/pictures/0/471/17513/3213.jpg", "471"));
+        assert!(!is_book_illustration("https://pic.wenku8.com/pictures/0/471/17513/3213.jpg", "47"));
+        assert!(!is_book_illustration("https://pic.wenku8.com.example.org/pictures/0/471/17513/3213.jpg", "471"));
+    }
+
+    #[test]
+    fn banner_favors_wide_images_that_need_less_cropping() {
+        let frame_ratio = 300.0 / 121.0;
+        assert_eq!(banner_fit(900.0, 363.0, frame_ratio), Some(1.0));
+        assert!(banner_fit(800.0, 400.0, frame_ratio) > banner_fit(640.0, 400.0, frame_ratio));
+        assert_eq!(banner_fit(600.0, 900.0, frame_ratio), None);
+        assert_eq!(banner_fit(200.0, 60.0, frame_ratio), None);
+    }
 
     #[test]
     fn cooldown_boundaries() {
