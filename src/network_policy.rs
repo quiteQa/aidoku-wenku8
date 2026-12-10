@@ -87,10 +87,16 @@ pub fn banner_fit(width: f32, height: f32, frame_ratio: f32) -> Option<f32> {
         return None;
     }
     let ratio = width / height;
-    if ratio < 1.6 {
+    if ratio < 4.0 / 3.0 {
         return None;
     }
     Some((ratio / frame_ratio).min(frame_ratio / ratio))
+}
+
+pub fn is_illustration_chapter(title: &str) -> bool {
+    ["彩页", "彩頁", "彩插", "插画", "插畫", "插图", "插圖", "彩图", "彩圖", "卷首彩", "图集", "圖集"]
+        .iter()
+        .any(|word| title.contains(word))
 }
 
 pub fn is_challenge_header(value: &str) -> bool {
@@ -132,8 +138,17 @@ mod tests {
         let frame_ratio = 300.0 / 121.0;
         assert_eq!(banner_fit(900.0, 363.0, frame_ratio), Some(1.0));
         assert!(banner_fit(800.0, 400.0, frame_ratio) > banner_fit(640.0, 400.0, frame_ratio));
+        assert!(banner_fit(800.0, 600.0, frame_ratio).is_some());
+        assert_eq!(banner_fit(600.0, 600.0, frame_ratio), None);
         assert_eq!(banner_fit(600.0, 900.0, frame_ratio), None);
         assert_eq!(banner_fit(200.0, 60.0, frame_ratio), None);
+    }
+
+    #[test]
+    fn recognizes_gallery_labels_in_catalogs() {
+        assert!(is_illustration_chapter("第一卷 卷首彩页"));
+        assert!(is_illustration_chapter("第三卷 圖集"));
+        assert!(!is_illustration_chapter("序章"));
     }
 
     #[test]

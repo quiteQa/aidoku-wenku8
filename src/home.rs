@@ -11,8 +11,9 @@ const SHELF_LIMIT: usize = 12;
 const CAROUSEL_LIMIT: usize = 5;
 const BANNER_WIDTH: i32 = 300;
 const BANNER_HEIGHT: i32 = 121;
-const ART_CHECK_SECONDS: i64 = 12;
-const ART_BOOK_LIMIT: usize = 5;
+const ART_CHECK_SECONDS: i64 = 16;
+const ART_SECONDS_PER_BOOK: i64 = 6;
+const ART_BOOK_LIMIT: usize = 8;
 
 fn listing(id: &str, name: &str) -> Listing {
     Listing {
@@ -41,12 +42,15 @@ impl Home for Wenku8 {
         let completed_books = load(&completed);
         let popular = load(&ranking);
 
-        let other_books = [&popular, &new_books, &completed_books]
-            .into_iter()
-            .filter_map(|result| result.as_ref().ok())
-            .flatten();
+        let shelves = [&popular, &new_books, &completed_books]
+            .map(|result| result.as_deref().unwrap_or_default());
+        let candidates = (0..SHELF_LIMIT).flat_map(|index| {
+            [featured.as_slice(), shelves[0], shelves[1], shelves[2]]
+                .into_iter()
+                .filter_map(move |books| books.get(index))
+        });
         let mut art_candidates: Vec<Manga> = Vec::new();
-        for book in featured.iter().chain(other_books) {
+        for book in candidates {
             if art_candidates.len() == ART_BOOK_LIMIT {
                 break;
             }
@@ -76,11 +80,21 @@ impl Home for Wenku8 {
             send_partial_result(&HomePartialResult::Layout(HomeLayout { components: initial }));
 
             let deadline = current_date().saturating_add(ART_CHECK_SECONDS);
+            let frame_ratio = BANNER_WIDTH as f32 / BANNER_HEIGHT as f32;
+            let mut extra_art = Vec::new();
             for book in &art_candidates {
-                if banners.len() == CAROUSEL_LIMIT || current_date() >= deadline { break; }
-                if let Some(url) = self.landscape_illustration(&book.key, BANNER_WIDTH as f32 / BANNER_HEIGHT as f32, deadline) {
+                let now = current_date();
+                if banners.len() == CAROUSEL_LIMIT || now >= deadline { break; }
+                let book_deadline = deadline.min(now.saturating_add(ART_SECONDS_PER_BOOK));
+                let mut illustrations = self.landscape_illustrations(&book.key, frame_ratio, book_deadline).into_iter();
+                if let Some(url) = illustrations.next() {
                     add_banner(&mut banners, book, &url);
                 }
+                extra_art.extend(illustrations.map(|url| (book, url)));
+            }
+            for (book, url) in extra_art {
+                if banners.len() == CAROUSEL_LIMIT { break; }
+                add_banner(&mut banners, book, &url);
             }
         }
 
@@ -126,7 +140,9 @@ impl Wenku8 {
                 url: Some(url),
                 ..Default::default()
             };
-            add_banner(&mut links, &book, &image_url);
+            if !has_banner(&links, &book) {
+                add_banner(&mut links, &book, &image_url);
+            }
             if links.len() == CAROUSEL_LIMIT {
                 break;
             }
@@ -160,7 +176,7 @@ impl Wenku8 {
 }
 
 fn add_banner(links: &mut Vec<Link>, book: &Manga, image_url: &str) {
-    if has_banner(links, book) || links.iter().any(|link| link.image_url.as_deref() == Some(image_url)) {
+    if links.iter().any(|link| link.image_url.as_deref() == Some(image_url)) {
         return;
     }
     links.push(Link {
