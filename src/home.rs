@@ -9,6 +9,8 @@ use aidoku::{
 
 const SHELF_LIMIT: usize = 12;
 const CAROUSEL_LIMIT: usize = 5;
+const BANNER_WIDTH: i32 = 300;
+const BANNER_HEIGHT: i32 = 121;
 
 fn listing(id: &str, name: &str) -> Listing {
     Listing {
@@ -21,7 +23,10 @@ fn listing(id: &str, name: &str) -> Listing {
 impl Home for Wenku8 {
     fn get_home(&self) -> Result<HomeLayout> {
         let homepage = self.request_html(&format!("{}/index.php", self.base_url())).ok();
-        let banners = homepage.as_ref().and_then(|html| self.home_banners(html));
+        let mut banners = homepage
+            .as_ref()
+            .map(|html| self.home_banners(html))
+            .unwrap_or_default();
         let featured = homepage
             .as_ref()
             .map(|html| self.home_recommendations(html))
@@ -35,18 +40,26 @@ impl Home for Wenku8 {
         let popular = load(&ranking);
 
         let mut components = Vec::new();
-        let top_books = core::iter::once(featured.as_slice())
-            .chain([&popular, &new_books, &completed_books].into_iter().filter_map(|result| {
-                result.as_ref().ok().map(Vec::as_slice)
-            }))
-            .find(|books| !books.is_empty());
-        if let Some(banners) = banners {
-            components.push(banners);
-        } else if let Some(books) = top_books {
+        let other_books = [&popular, &new_books, &completed_books]
+            .into_iter()
+            .filter_map(|result| result.as_ref().ok())
+            .flatten();
+        for book in featured.iter().chain(other_books) {
+            if banners.len() >= CAROUSEL_LIMIT {
+                break;
+            }
+            // Aidoku fills the banner frame and crops the existing cover proportionally.
+            if let Some(cover) = book.cover.as_ref().filter(|url| !url.is_empty()) {
+                add_banner(&mut banners, book, cover);
+            }
+        }
+        if !banners.is_empty() {
             components.push(HomeComponent {
-                value: HomeComponentValue::BigScroller {
-                    entries: books.iter().take(CAROUSEL_LIMIT).cloned().collect(),
-                    auto_scroll_interval: Some(5.0),
+                value: HomeComponentValue::ImageScroller {
+                    auto_scroll_interval: (banners.len() > 1).then_some(5.0),
+                    links: banners,
+                    width: Some(BANNER_WIDTH),
+                    height: Some(BANNER_HEIGHT),
                 },
                 ..Default::default()
             });
@@ -69,9 +82,12 @@ impl Home for Wenku8 {
 }
 
 impl Wenku8 {
-    fn home_banners(&self, html: &Document) -> Option<HomeComponent> {
-        let mut links: Vec<Link> = Vec::new();
-        for anchor in html.select("a[href*='/book/']")? {
+    fn home_banners(&self, html: &Document) -> Vec<Link> {
+        let mut links = Vec::new();
+        let Some(anchors) = html.select("a[href*='/book/']") else {
+            return links;
+        };
+        for anchor in anchors {
             let Some(image) = anchor.select_first("img[width][height]") else {
                 continue;
             };
@@ -92,36 +108,20 @@ impl Wenku8 {
             let Some(image_url) = image.attr("abs:src").filter(|value| value.starts_with("https://")) else {
                 continue;
             };
-            if links.iter().any(|link| link.image_url.as_deref() == Some(image_url.as_str())) {
-                continue;
-            }
             let title = anchor.attr("title").or_else(|| image.attr("alt")).unwrap_or_default();
             let book = Manga {
                 key: key.into(),
-                title: title.clone(),
+                title,
                 cover: Some(Self::cover_url(key)),
                 url: Some(url),
                 ..Default::default()
             };
-            links.push(Link {
-                title,
-                image_url: Some(image_url),
-                value: Some(LinkValue::Manga(book)),
-                ..Default::default()
-            });
+            add_banner(&mut links, &book, &image_url);
             if links.len() == CAROUSEL_LIMIT {
                 break;
             }
         }
-        (!links.is_empty()).then(|| HomeComponent {
-            value: HomeComponentValue::ImageScroller {
-                links,
-                auto_scroll_interval: Some(5.0),
-                width: Some(300),
-                height: Some(121),
-            },
-            ..Default::default()
-        })
+        links
     }
 
     fn home_recommendations(&self, html: &Document) -> Vec<Manga> {
@@ -147,6 +147,21 @@ impl Wenku8 {
         }
         books
     }
+}
+
+fn add_banner(links: &mut Vec<Link>, book: &Manga, image_url: &str) {
+    if links.iter().any(|link| {
+        link.image_url.as_deref() == Some(image_url)
+            || matches!(&link.value, Some(LinkValue::Manga(entry)) if entry.key == book.key)
+    }) {
+        return;
+    }
+    links.push(Link {
+        title: book.title.clone(),
+        image_url: Some(image_url.into()),
+        value: Some(LinkValue::Manga(book.clone())),
+        ..Default::default()
+    });
 }
 
 fn shelf(title: &str, books: Vec<Manga>, listing: Option<Listing>) -> HomeComponent {
