@@ -13,7 +13,6 @@ const BANNER_WIDTH: i32 = 300;
 const BANNER_HEIGHT: i32 = 121;
 const ART_CHECK_SECONDS: i64 = 12;
 const ART_BOOK_LIMIT: usize = 5;
-const FALLBACK_SLIDE_COUNT: usize = 2;
 
 fn listing(id: &str, name: &str) -> Listing {
     Listing {
@@ -85,13 +84,6 @@ impl Home for Wenku8 {
             }
         }
 
-        // Keep a swipeable carousel with few cropped covers when art is scarce.
-        for book in &art_candidates {
-            if banners.len() >= FALLBACK_SLIDE_COUNT { break; }
-            if let Some(cover) = book.cover.as_ref().filter(|url| !url.is_empty()) {
-                add_banner(&mut banners, book, cover);
-            }
-        }
         if !banners.is_empty() {
             components.insert(0, carousel(banners));
         }
